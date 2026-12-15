@@ -135,13 +135,13 @@ def _entries(row):
     return entries
 
 
-def recent_transcript(rows, *, now, current_id=None, boundary=0):
+def recent_transcript(rows, *, now, current_id=None, boundary=0, seconds=RECENT_SECONDS, limit=RECENT_MAX):
     """Rows from AstrBot are newest first. Exclude this event and later arrivals."""
     if current_id is not None:
         current = next((row for row in rows if row.id == current_id), None)
         if current is not None:
             now = _timestamp(current.created_at) or now
-    oldest = max(now - RECENT_SECONDS, boundary)
+    oldest = max(now - seconds, boundary)
     selected, labels, size = [], {}, 0
     for row in rows:
         stamp = _timestamp(row.created_at)
@@ -156,7 +156,7 @@ def recent_transcript(rows, *, now, current_id=None, boundary=0):
                 who = labels.setdefault(who, f"匿名成员 {len(labels) + 1}")
             line = json.dumps({"发言者": who, "内容": text[:900]}, ensure_ascii=False)
             line = line.replace("<", r"\u003c").replace(">", r"\u003e")
-            if len(selected) >= RECENT_MAX or size + len(line) + 1 > RECENT_CHARS:
+            if len(selected) >= limit or size + len(line) + 1 > RECENT_CHARS:
                 return "\n".join(reversed(selected))
             selected.append(line)
             size += len(line) + 1
@@ -173,7 +173,7 @@ def unresolved_quote_preview(event):
     return ""
 
 
-async def attach_recent_group_context(context, event, req):
+async def attach_recent_group_context(context, event, req, *, interjection=False):
     from astrbot.core.agent.message import TextPart
 
     # Platform history is separate from the model's working conversation.
@@ -184,7 +184,8 @@ async def attach_recent_group_context(context, event, req):
         if not (getattr(part, "text", "").startswith("<system_reminder>You are in a group chat.")
                 and "--- BEGIN CONTEXT---" in part.text and "--- END CONTEXT ---" in part.text)
     ]
-    req.system_prompt = (req.system_prompt or "") + "\n" + GROUP_GUIDANCE
+    if not interjection:
+        req.system_prompt = (req.system_prompt or "") + "\n" + GROUP_GUIDANCE
     if preview := unresolved_quote_preview(event):
         safe = json.dumps(preview, ensure_ascii=False).replace("<", r"\u003c").replace(">", r"\u003e")
         req.extra_user_content_parts.append(TextPart(
@@ -200,6 +201,7 @@ async def attach_recent_group_context(context, event, req):
     block = recent_transcript(
         rows, now=now, current_id=event.get_extra("_current_platform_message_history_id"),
         boundary=cutoff if isinstance(cutoff, (int, float)) else 0,
+        seconds=120 if interjection else RECENT_SECONDS, limit=8 if interjection else RECENT_MAX,
     )
     if block:
         req.extra_user_content_parts.append(TextPart(

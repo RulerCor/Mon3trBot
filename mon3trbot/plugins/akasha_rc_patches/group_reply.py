@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 from astrbot.api import logger
 from astrbot.api.message_components import At, AtAll, Plain, Reply
+from astrbot.core.agent.tool import ToolSet
 
 from .dialogue_policy import _ENVELOPE
 from .group_dialogue import _MEMBER_LINE, wechat_group
@@ -20,6 +21,11 @@ FOLLOWUP_COOLDOWN = 45
 CLASSIFIER_TIMEOUT = 2.5
 WAKE_REASON = "_mon3tr_natural_group_wake"
 FOLLOWUP_ANCHOR = "_mon3tr_natural_followup_anchor"
+SPLIT_MENTION = "_mon3tr_split_group_mention"
+SPLIT_MENTION_WINDOW = 10
+_ANONYMOUS_SPLIT_REQUEST = re.compile(
+    r"^(?:你(?:能|可以|(?:这次|下次)?帮|觉得|怎么看|知道|说呢)|请|帮我|能不能|可不可以)"
+)
 _BATCH_LABEL = re.compile(r'(?m)^成员"[^"\n]+"在群"[^"\n]+"中对你说[：:]')
 _QUESTION = re.compile(r"[?？]|为什么|怎么|哪里|哪[个种]|是什么|什么意思|有没有|能不能|可不可以|吗[。！!\s]*$")
 _ADDRESSED_EXCLAMATION = re.compile(r"[^.,:!?;。…、]{1,40}!+")
@@ -39,6 +45,14 @@ _TOPIC_TOKEN = re.compile(r"(?<![a-z0-9_])(?:[a-z][a-z0-9_-]{2,}|[0-9]{2,})(?![a
 _TOPIC_PHRASE = re.compile(r"^([\u4e00-\u9fff]{2,14}?)(?:是什么|是什么意思|是怎么|怎么|为什么|哪里|哪[个种])")
 _AMBIGUOUS_TOPICS = {"这个", "那个", "它是", "这是", "那是", "这些", "那些", "回事", "东西", "事情"}
 _AMBIGUOUS_ECHO = _AMBIGUOUS_TOPICS | {"什么", "哪里", "不是", "真的"}
+_SKLAND_GAME = re.compile(r"森空岛|明日方舟|终末地|skland|endfield", re.I)
+_SKLAND_AP = re.compile(r"理智|体力|(?<![a-z0-9])ap(?![a-z0-9])", re.I)
+_SKLAND_QUERY = re.compile(r"查询|查(?:一下|下|查)|看看|多少|还剩|多久|几点|何时|什么时候|满了吗|还有[吗么]|满了没")
+_SKLAND_REMINDER = re.compile(r"提醒|通知|叫我")
+_SKLAND_SIGN = re.compile(r"签到|打卡")
+_SKLAND_SIGN_STATUS = re.compile(r"状态|是否|有没有|签过|打过卡|(?:签到|打卡)(?:了?[吗没]|没有)|上次|最近")
+_SKLAND_SIGN_REQUEST = re.compile(r"(?:帮我|替我|给我|麻烦).{0,12}(?:签到|打卡)|(?:签到|打卡)一下")
+_SKLAND_TOOLS = {"skland_ap_query", "skland_ap_remind", "skland_sign_in", "skland_sign_status"}
 
 
 def normalize(text):
@@ -88,8 +102,37 @@ def group_body(event):
     text = text.strip()
     # Without per-item boundaries, even some genuine multi-line messages must
     # be treated conservatively. The first envelope/sender header is not body.
-    ambiguous = bool((wrapped or member or batch) and re.search(r"[\r\n]", text))
+    raw = getattr(event.message_obj, "raw_message", None)
+    single = isinstance(raw, dict) and raw.get("rcbridge_single_message") is True
+    ambiguous = not single and bool((wrapped or member or batch) and re.search(r"[\r\n]", text))
     return text, ambiguous
+
+
+def scope_group_skland_tools(event, req):
+    """Offer account tools only for the corresponding request in the live body."""
+    toolset = getattr(req, "func_tool", None)
+    if not toolset or not any(tool.name in _SKLAND_TOOLS for tool in toolset.tools):
+        return
+    body, ambiguous = group_body(event)
+    raw = getattr(event.message_obj, "raw_message", None)
+    kind = raw.get("rcbridge_format") if isinstance(raw, dict) else None
+    allowed = set()
+    if not ambiguous and kind in (None, "", "text", "quote"):
+        if _SKLAND_AP.search(body):
+            if _SKLAND_QUERY.search(body):
+                allowed.add("skland_ap_query")
+            if _SKLAND_REMINDER.search(body):
+                allowed.add("skland_ap_remind")
+        if _SKLAND_GAME.search(body):
+            sign_status = _SKLAND_SIGN_STATUS.search(body)
+            if sign_status and (_SKLAND_SIGN.search(body) or sign_status[0] in ("签过", "打过卡")):
+                allowed.add("skland_sign_status")
+            elif _SKLAND_SIGN_REQUEST.search(body) or _SKLAND_SIGN.fullmatch(_SKLAND_GAME.sub('', body).strip(' !！。')):
+                allowed.add("skland_sign_in")
+    blocked = _SKLAND_TOOLS - allowed
+    retained = [tool for tool in toolset.tools if tool.name not in blocked]
+    if len(retained) != len(toolset.tools):
+        req.func_tool = ToolSet(retained) if retained else None
 
 
 def direct_address(text, aliases):
@@ -149,6 +192,15 @@ def followup_kind(text, previous):
     return "candidate" if _EXPLICIT_BACKLINK.match(text) else None
 
 
+@dataclass(frozen=True, slots=True)
+class PendingGroupBody:
+    message_id: str
+    sender: str
+    text: str
+    arrival: float
+    sent_at: int
+
+
 @dataclass(slots=True)
 class GroupTurn:
     generation: int = 0
@@ -156,6 +208,7 @@ class GroupTurn:
     seen: OrderedDict[str, None] = field(default_factory=OrderedDict)
     next_followup: float = 0
     checking: bool = False
+    pending_body: PendingGroupBody | None = None
 
 
 class GroupReplyPolicy:
@@ -189,20 +242,55 @@ class GroupReplyPolicy:
         state = self.groups.get(scope[0]) if scope else None
         if state is not None:
             state.last_bot = None
+            state.pending_body = None
             state.generation += 1  # also invalidate a classifier still in flight
 
     def record_sent(self, event):
+        from .voice_reply import VOICE_TEXT
+
         scope = self.scope(event)
         result = event.get_result()
         # The send hook can run even on a failed send. OneBot's flag is set
         # after a send returns, not when the draft is generated.
         if not scope or result is None or not result.is_llm_result() or not event._has_send_oper:
             return
-        text = result.get_plain_text().strip()[:500]
+        text = (event.get_extra(VOICE_TEXT) or result.get_plain_text()).strip()[:500]
         if text:
             state = self.groups.setdefault(scope[0], GroupTurn())
             state.generation += 1
+            state.pending_body = None
             state.last_bot = self.clock(), text
+
+    def _consider_split_mention(self, event, state, message_id, *, apply):
+        previous, state.pending_body = state.pending_body, None
+        raw = getattr(event.message_obj, "raw_message", None)
+        if (not isinstance(raw, dict) or raw.get("rcbridge_single_message") is not True
+                or type(sent_at := raw.get("time")) is not int or not message_id):
+            return
+        sender = str(event.get_sender_id() or "0")
+        parts = event.get_messages()
+        kind = raw.get("rcbridge_format")
+        text, ambiguous = group_body(event)
+        now = self.clock()
+        only_at_bot = (kind == "text" and event.is_at_or_wake_command and not text
+                       and any(isinstance(part, At) for part in parts)
+                       and all((isinstance(part, Plain) and not part.text.strip())
+                               or (isinstance(part, At) and str(part.qq) == str(event.get_self_id()))
+                               for part in parts))
+        if only_at_bot:
+            if (not previous or not apply or previous.sender != sender
+                    or not 0 <= sent_at - previous.sent_at <= SPLIT_MENTION_WINDOW
+                    or now - previous.arrival > SPLIT_MENTION_WINDOW):
+                return
+            if sender == "0" and not _ANONYMOUS_SPLIT_REQUEST.match(previous.text):
+                return
+            event.set_extra(SPLIT_MENTION, previous)
+            logger.info("[Mon3trBot群回复] 接续分开发送的正文，作者已确认=%s", sender != "0")
+        elif (kind in ("text", "quote") and not event.is_at_or_wake_command
+                and not event.get_extra("handlers_parsed_params") and not ambiguous
+                and 1 < len(text) <= 640 and not normalize(text).startswith(_IGNORED_PREFIXES)
+                and all(isinstance(part, (Plain, Reply)) for part in parts)):
+            state.pending_body = PendingGroupBody(message_id, sender, text, now, sent_at)
 
     async def consider(self, event):
         scope = self.scope(event)
@@ -223,6 +311,7 @@ class GroupReplyPolicy:
         # Only the first subsequent message may continue this turn. Do not
         # treat unknown WeRC member IDs as one person repeatedly speaking.
         previous, state.last_bot = state.last_bot, None
+        self._consider_split_mention(event, state, message_id, apply=mode == "on")
         if (event.is_at_or_wake_command or event.get_extra("handlers_parsed_params")
                 or any(isinstance(part, (At, AtAll, Reply)) for part in event.get_messages())):
             return
@@ -264,6 +353,7 @@ class GroupReplyPolicy:
             logger.info("[Mon3trBot群回复] mode=%s reason=%s session=%s message_id=%s",
                         mode, reason, key, message_id or "-")
             if mode == "on":
+                state.pending_body = None
                 event.set_extra(WAKE_REASON, reason)
                 if reason.startswith("followup_") and previous:
                     event.set_extra(FOLLOWUP_ANCHOR, previous[1])
@@ -287,6 +377,17 @@ class GroupReplyPolicy:
         except Exception as exc:
             logger.info("[Mon3trBot群回复] 分类未完成，维持原回复逻辑：%s", type(exc).__name__)
             return False
+
+
+def retarget_split_mention_quote(event):
+    pending = event.get_extra(SPLIT_MENTION)
+    result = event.get_result()
+    if not pending or pending.sender == "0" or result is None or not result.is_llm_result():
+        return
+    for index, part in enumerate(result.chain):
+        if isinstance(part, Reply) and str(part.id) == str(event.message_obj.message_id):
+            result.chain[index] = Reply(id=pending.message_id)
+            return
 
 
 def drop_ambiguous_self_quote(event):

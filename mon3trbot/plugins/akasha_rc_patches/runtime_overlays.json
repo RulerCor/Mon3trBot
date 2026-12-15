@@ -1,0 +1,118 @@
+{
+  "astrbot/builtin_stars/astrbot/main.py": {
+    "base": "c9cf69e7710218e4e053d6c3037a5724e49021d09b442a4041435d0d8fb07993",
+    "result": "97bb830b5b2fb0a0b9124f5bc8f534bb85cce1d7a1aba983b6dd207a02c68f4f"
+  },
+  "astrbot/core/astr_agent_runtime/main_agent/builder.py": {
+    "base": "8a2ca4c625ea07ceed347f31ad73505b1b9437e7ebfd423cfa359f0ac582c4a4",
+    "result": "76b838a5290c40a3df98081b50b0f0b315f88d94675a45a1ac36efa0d25b381d"
+  },
+  "astrbot/core/astr_agent_runtime/session.py": {
+    "base": "088778812d9fc5de9db530f3bd9ec65db58e05175fa1b418d9804dcdb1a7be99",
+    "result": "305391b7987cad25de2a58b2db5b4d3d7c4b18c07593927924079b408e068991"
+  },
+  "astrbot/core/cron/manager.py": {
+    "base": "65af6a9f5127647a0c1ae7b662262bad7b86500cfaef97676e1a7e5ca1bb1f50",
+    "result": "8ffc883a1b792b0d3b28de1d6cae15f8d65e86dbd7444bb605069fb0a110372a"
+  },
+  "data/plugins/astrbot_plugin_endfield/main.py": {
+    "base": "9edd67aa8bfb35baea0b53e95eccb5e3f800dbc5fcdcadc448c5e1772cb9536c",
+    "result": "070bdc632d32ac47db1b20bf0319f30b0a8634b4ed2a297c5b785e2b14702696"
+  },
+  "data/plugins/astrbot_plugin_memory_companion/core/identity.py": {
+    "base": "af20200ae157feb139dc55fa22f8ad0401a069f0295da34b1113bfe3dbc407b5",
+    "result": "dbe5661a6b3848c0f269740ccaa7b566849d7e80d34ab8e2ccd88a554e87917d"
+  },
+  "data/plugins/astrbot_plugin_memory_companion/core/service.py": {
+    "base": "5d8cfa5d62f5498a2a8e26dd3cb7e9eb1577323b14cb8f210f4a04dba3c091c8",
+    "result": "d63e6c8885f05c3bc09cb30b1c1379e799f30b55c3093fe852086db482e31e82"
+  },
+  "data/plugins/astrbot_plugin_memory_companion/core/summarizer.py": {
+    "base": "049a3a5400098496ed192b62509ce8556d5454f0652e39e57629991128eaec63",
+    "result": "ae25d806a6d5d093d385f0871ba56df6539acda3506ab556e8e8bdb94256615f"
+  },
+  "data/plugins/astrbot_plugin_private_companion/core_store.py": {
+    "base": "137458328df71acdfd584d8547838f99a00cc55ff36c0e1c9c0da337ff61ca47",
+    "result": "fb14a3ee5cd2af6a55525377e69bbfa2264f0518f4ae54773e87d97580996fb3"
+  },
+  "data/plugins/astrbot_plugin_private_companion/event_dispatch.py": {
+    "base": "4ef1cbd564ad90d94a246c6b8c7b25ece86c8258ccf0662ee400cff4b4c89517",
+    "result": "c920762ed138dc133dae32945b76750f267a2878655320af706e11cbc73ec5a7"
+  },
+  "data/plugins/astrbot_plugin_private_companion/main.py": {
+    "base": "22cb76808bd69fa86018074577bcfa69c0066fe89f4851a18a1424b0e00d5853",
+    "result": "e3b58984b437c1ebffd48ad4ec0142a6a58c14ec10ad8c1cca37c1ba495ae790"
+  },
+  "data/plugins/astrbot_plugin_private_companion/news_exploration.py": {
+    "base": "62704683f6558f1823dd116b857afd3f0da6835e4cb761a6f81f76be2afb8cd6",
+    "result": "9687ed4ba884fea9a6c84931d84b1e4ee5640483508e8e052d1155944b7983e4"
+  },
+  "data/plugins/astrbot_plugin_private_companion/private_identity_policy.py": {
+    "base": "b62b0cf4862cd224b77875986c3337f382fda5e085e741160fcd151638f0c762",
+    "result": "2988f2d03c6cc5ddcaac480ba1cfcfe07b069d03b7e393296a4c7075b6bdeacf"
+  },
+  "data/plugins/astrbot_plugin_private_companion/proactive_message.py": {
+    "base": "673b1888fb16877e738990c72b549dd92008badad5b87db5cc44ad4516bad17f",
+    "result": "a0ba3ffd02630fde974cc442a69e7d6e87bfbff0d6f3cf2c4877170b8491bf1f"
+  },
+  "data/plugins/astrbot_plugin_private_companion/user_memory.py": {
+    "base": "ca9078859fe77ca1d193b008fdbe9432b0956631800ef8f1baffe0f6b7e69db6",
+    "result": "d5f8be80e82aa8e0f9cb21d51251e9ec1b25b4e07d1f01947babc988a2d06b14"
+  },
+  "data/plugins/astrbot_plugin_wanna_be_human/_conf_schema.json": {
+    "base": "e29a643af99d1b062fa0d8b6fe25c73c57203f1070f2b3aaa3385afd4bbe16d3",
+    "result": "832cc5adfe25a7b49f742c117b05b8f542d235f502fe0ae9e5f42ecd654b3227"
+  },
+  "data/plugins/astrbot_plugin_wanna_be_human/humanizer_core/humaneness_rules.py": {
+    "base": "b955bdaa88e03263e9123fb67e9f9b7179c1b3e42fefd75172badbeddc66e91c",
+    "result": "f804586f8704c7374ec4fa6e1c627a99e799ae5dbf39cdca1267644e14b89e40"
+  },
+  "data/plugins/astrbot_plugin_wanna_be_human/humanizer_core/proactive.py": {
+    "base": "d702dc076a791dc729b78ed2076a5c90662cfc89118e79d216d166366c1aa282",
+    "result": "1d79413d7c29e1388f459fcba443fd1a665296aa0f1e903c6c095ba769b0f022"
+  },
+  "data/plugins/astrbot_plugin_wanna_be_human/humanizer_core/rules_zh.py": {
+    "base": "b2f68db89c2820bc606349599ab8f1d7980792e694acf9715044279a1c0731f2",
+    "result": "4c925c4fb9e75c9893d7d66af05f0f1f68ac924d60c0b1064fd06cdc35c60df6"
+  },
+  "data/plugins/astrbot_plugin_wanna_be_human/main.py": {
+    "base": "4fb0fb7ed673dedbeb1ea1a8e1069790d4bda84c92f6e034e815a3b5748dc193",
+    "result": "fc1bf8f077f6d06353a22fc4e9847ecc673ab69df444316146a7a1699eda2ed7"
+  },
+  "data/plugins/astrbot_plugin_wanna_be_human/services/kb_service.py": {
+    "base": "ae179c7b50ba620ab98fdae3580117dd0253249e0ce725c4beb6764ae9545903",
+    "result": "7fdfb55970f90d1a6f3bedf5adf9ca05e598e8387a656d5f9241684ca19e6569"
+  },
+  "data/plugins/astrbot_plugin_wanna_be_human/style_core/inject.py": {
+    "base": "8c8951287e98f47edca1cb65d7af7d4466e262c9961407c352e7ce0fba6da582",
+    "result": "11076bc116dd28d8a9da838b2ed90ad1e54ca3b02e20b8a0fde0415d8ad4fccc"
+  },
+  "data/plugins/astrbot_plugin_wanna_be_human/style_core/retrieve.py": {
+    "base": "16ba1c7b699165782085275723ecbecce7f803dffc1d405fc8280574c034d5e2",
+    "result": "722559df44a41dc0eefb12225b69e789f933124de6d576174a56e724894dde33"
+  },
+  "data/plugins/astrbot_plugin_arknights/main.py": {
+    "base": "cbc48c4783ed778f365edc54813ee82077aea6a1bd49d4804d8dc2312f0fc275",
+    "result": "7c05804488f1fbe47a59f000899bc6c2018dea3d6a4957d9a2d4399ee8e65229"
+  },
+  "data/plugins/astrbot_plugin_ganttknights/main.py": {
+    "base": "25e33234300d4d2b957c00fa7e1c5e38eafb8545ece42acb62ec7fb3039acd4c",
+    "result": "31b01f6619eeacafdb90488dcbb196b8c9e212477bb7460bb6d0ffb88b405b2b"
+  },
+  "data/plugins/astrbot_plugin_ganttknights/src/\u6c47\u603b_\u6d3b\u52a8.py": {
+    "base": "d602745637de0018fad89e9ba7f489aae55235b887c339dcdb8a65e29a466692",
+    "result": "4809393dd4213750b9b31edd8b195e268413fbe2f5ea978d7519a66999ec9d79"
+  },
+  "data/plugins/astrbot_plugin_private_companion/_conf_schema.json": {
+    "base": "cec57b9e30c284cf83f73df107a2f56ab4a5c8a8add6ac5e40bdbfe645b19583",
+    "result": "ecef99c97e89ba259785f584565400f29250e5ac5cc2dbd61a46646f6a508abf"
+  },
+  "data/plugins/astrbot_plugin_arknights/_conf_schema.json": {
+    "base": "66b2423a211cca11119bfd429240ed52089f9a964892f344599d58de9fcf6a53",
+    "result": "67a152fc42f908e24909eb2fee5cb231dbfc723d9c4f5d156d086258c234410b"
+  },
+  "data/plugins/astrbot_plugin_memory_companion/_conf_schema.json": {
+    "base": "e4a75730c38606218cf074a845096d70b68067363928d9b46bd5611dd1ca3e46",
+    "result": "c612969957b3f986f6c6186967d9cc6b815c2c4f3d1049334bd9a784113d1662"
+  }
+}

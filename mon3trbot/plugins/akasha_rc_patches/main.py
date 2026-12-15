@@ -1,5 +1,31 @@
 # -*- coding: utf-8 -*-
-"""Mon3trBot group chat, memory, and AstrBot integration."""
+"""Mon3trBot_Remake runtime patch plugin for AstrBot.
+
+This plugin keeps Mon3trBot-specific behavior in one place instead of editing
+AstrBot's installed source files. Every patch is applied in memory when the
+plugin starts, so upgrading AstrBot does not require replaying source patches.
+
+Runtime patches:
+  1. provider_getkeys       normalize a string API key to a one-item list
+  2. openai_read_timeout    bound stalled OpenAI-compatible streaming reads
+  3. kb_wording_mgr         label retrieved knowledge as reference material
+  4. kb_wording_agent       apply the same rule to non-agentic KB injection
+  5. kb_scope               expose the knowledge-base scope to API keys
+  6. aiocqhttp_primary      route proactive sends without an event context
+  7. cron_sender_name       use a neutral sender name for scheduler events
+  8. group_alias_note       explain nickname/remark aliases in group context
+  9. active_reply_blacklist keep the 4.29-removed group blacklist behavior
+ 10. humanizer_session_style apply per-session humanizer style overrides
+ 11. event_loop_hotpaths cache blocking plugin discovery/snapshot helpers
+ 12. hook_chain_timing add request-scoped timing logs to AstrBot hook dispatch
+ 13. context_budget      make skills-like schemas and bounded memory hooks upgrade-safe
+ 14. astrna_prompt_cache  enable dynamic system-prompt migration at runtime
+
+The active-reply blacklist and humanizer style overrides are stored under
+AstrBot's plugin_data directory.
+Persona rules live in data_v4.db and are checked separately by
+scripts/check_patches.py; they are not modified by this plugin.
+"""
 
 from contextvars import ContextVar
 import asyncio
@@ -18,10 +44,18 @@ from astrbot.api import logger
 from astrbot.api.event import filter as event_filter, AstrMessageEvent
 from astrbot.api.star import Context, Star
 
-from .group_dialogue import WrappedGroupCommandFilter
+from .agent_error_guard import install_agent_error_guard
+from .group_dialogue import WrappedGroupCommandFilter, wechat_group
 from .group_mentions import install_group_mention_gate
-from .group_proactive import GroupProactivePolicy, install_humanizer_gate
-from .group_reply import FOLLOWUP_ANCHOR, GroupReplyPolicy, drop_ambiguous_self_quote
+from .group_proactive import (
+    INTERJECTION, INTERJECTION_GUIDANCE, GroupProactivePolicy, can_interject,
+    install_humanizer_gate, keep_interjection_together, prepare_interjection,
+)
+from .group_reply import (
+    FOLLOWUP_ANCHOR, SPLIT_MENTION, GroupReplyPolicy, drop_ambiguous_self_quote,
+    retarget_split_mention_quote, scope_group_skland_tools,
+)
+from .runtime_overlays import install_runtime_overlays
 
 PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -63,11 +97,7 @@ def _atomic_write_json(path, data):
 
 
 # ── 识图（image caption）统一超时预算 ────────────────────────────
-# 事故（2026-10-29）：内建群上下文识图曾单次阻塞钩子 21s；主回复路径
-# （astr_main_agent._request_img_caption / _process_quote_message）更是
-# 完全无超时上限，provider 自身 timeout=120s + 重试可让单条回复卡住
-# 数十秒到两分钟。这里给所有识图调用一个统一上限，超时走各自原有的
-# 失败分支（能力不降级：只把「等不到」变成「明确失败」）。
+# Apply a shared timeout to image captioning calls.
 _CAPTION_TIMEOUT_DEFAULT = 12.0
 _CAPTION_TIMEOUT_CONFIG_KEY = "image_caption_timeout_seconds"
 _CAPTION_TIMEOUT_CACHE = {}
@@ -362,6 +392,15 @@ def _patch_wechat_group_context_owner():
     return None
 
 
+def _image_caption_module():
+    try:
+        from astrbot.core import agent_media
+    except ImportError:
+        from astrbot.core import astr_main_agent
+        return astr_main_agent, "_ensure_img_caption", "_process_quote_message"
+    return agent_media, "caption_request_images", "append_quoted_content"
+
+
 def _patch_main_agent_caption_timeout():
     """Bound the image-caption call on AstrBot's main reply path.
 
@@ -380,10 +419,7 @@ def _patch_main_agent_caption_timeout():
     is imported with ``from ... import`` in some releases, so any already
     bound references are re-pointed as well.
     """
-    try:
-        from astrbot.core import astr_main_agent as mod
-    except Exception:
-        return None
+    mod, _, _ = _image_caption_module()
     timeout_seconds = _caption_timeout_seconds()
     original = getattr(mod, "_request_img_caption", None)
     if not callable(original):
@@ -422,7 +458,7 @@ def _patch_main_agent_caption_timeout():
         except Exception:
             continue
 
-    return ("astrbot.core.astr_main_agent", "_request_img_caption",
+    return (mod.__name__, "_request_img_caption",
             f"主回复识图统一 {timeout_seconds:.0f}s 超时上限")
 
 def _patch_main_agent_caption_empty_fallback():
@@ -443,11 +479,8 @@ def _patch_main_agent_caption_empty_fallback():
     exception path already uses, so the model can still acknowledge the
     attachment. Ability only added, never removed.
     """
-    try:
-        from astrbot.core import astr_main_agent as mod
-    except Exception:
-        return None
-    original = getattr(mod, "_ensure_img_caption", None)
+    mod, entrypoint, _ = _image_caption_module()
+    original = getattr(mod, entrypoint, None)
     if not callable(original) or _akasha_callable_contains_marker(
         original, "_akasha_empty_fallback"
     ):
@@ -472,20 +505,20 @@ def _patch_main_agent_caption_empty_fallback():
         return result
 
     _ensure_img_caption_guarded._akasha_empty_fallback = True
-    _ensure_img_caption_guarded.__name__ = "_ensure_img_caption"
-    mod._ensure_img_caption = _ensure_img_caption_guarded
+    _ensure_img_caption_guarded.__name__ = entrypoint
+    setattr(mod, entrypoint, _ensure_img_caption_guarded)
 
     import sys as _sys
     for _m in list(_sys.modules.values()):
         if _m is None:
             continue
         try:
-            if getattr(_m, "_ensure_img_caption", None) is original:
-                _m._ensure_img_caption = _ensure_img_caption_guarded
+            if getattr(_m, entrypoint, None) is original:
+                setattr(_m, entrypoint, _ensure_img_caption_guarded)
         except Exception:
             continue
 
-    return ("astrbot.core.astr_main_agent", "_ensure_img_caption",
+    return (mod.__name__, entrypoint,
             "空描述不再静默丢图（补失败标记）")
 
 
@@ -627,11 +660,8 @@ def _patch_main_agent_quote_caption_guard():
     AstrNa wraps ``_process_quote_message`` after this plugin loads. The marker
     walker prevents a duplicate guard when that wrapper is seen again.
     """
-    try:
-        from astrbot.core import astr_main_agent as mod
-    except Exception:
-        return None
-    original = getattr(mod, "_process_quote_message", None)
+    mod, _, entrypoint = _image_caption_module()
+    original = getattr(mod, entrypoint, None)
     if not callable(original):
         return None
     guard_marker = "_akasha_quote_caption_guard"
@@ -825,8 +855,8 @@ def _patch_main_agent_quote_caption_guard():
             )
 
     setattr(_process_quote_message_guarded, guard_marker, True)
-    _process_quote_message_guarded.__name__ = "_process_quote_message"
-    mod._process_quote_message = _process_quote_message_guarded
+    _process_quote_message_guarded.__name__ = entrypoint
+    setattr(mod, entrypoint, _process_quote_message_guarded)
 
     import sys as _sys
     rebound = 0
@@ -834,15 +864,15 @@ def _patch_main_agent_quote_caption_guard():
         if module is None:
             continue
         try:
-            if getattr(module, "_process_quote_message", None) is original:
-                module._process_quote_message = _process_quote_message_guarded
+            if getattr(module, entrypoint, None) is original:
+                setattr(module, entrypoint, _process_quote_message_guarded)
                 rebound += 1
         except Exception:
             continue
 
     return (
-        "astrbot.core.astr_main_agent",
-        "_process_quote_message",
+        mod.__name__,
+        entrypoint,
         f"引用图识图 {timeout_seconds:.0f}s 上限，超时/空描述保留引用文字（重绑 {rebound} 处）",
     )
 
@@ -856,21 +886,36 @@ def _patch_context_budget_defaults():
     except Exception:
         return None
 
-    stage_cls = getattr(internal, "InternalAgentSubStage", None)
-    original_initialize = getattr(stage_cls, "initialize", None) if stage_cls else None
-    if callable(original_initialize) and not getattr(
-        original_initialize, "_akasha_context_budget", False
-    ):
-        async def _initialize_with_budget(self, ctx):
-            await original_initialize(self, ctx)
-            self.tool_schema_mode = "skills_like"
-            cfg = getattr(self, "main_agent_cfg", None)
-            if cfg is not None:
-                cfg.tool_schema_mode = "skills_like"
-        _initialize_with_budget._akasha_context_budget = True
-        _initialize_with_budget.__name__ = "initialize"
-        stage_cls.initialize = _initialize_with_budget
-        changed.append("AstrBot.tool_schema_mode=skills_like")
+    try:
+        from astrbot.core.astr_agent_runtime.main_agent.config import MainAgentBuildConfig
+    except ImportError:
+        MainAgentBuildConfig = None
+    if MainAgentBuildConfig is not None:
+        original = MainAgentBuildConfig.from_config.__func__
+        if not getattr(original, "_akasha_context_budget", False):
+            @functools.wraps(original)
+            def from_config(cls, config):
+                settings = original(cls, config)
+                settings.tool_schema_mode = "skills_like"
+                return settings
+
+            from_config._akasha_context_budget = True
+            MainAgentBuildConfig.from_config = classmethod(from_config)
+            changed.append("AstrBot.tool_schema_mode=skills_like")
+    else:
+        stage_cls = internal.InternalAgentSubStage
+        original_initialize = stage_cls.initialize
+        if not getattr(original_initialize, "_akasha_context_budget", False):
+            @functools.wraps(original_initialize)
+            async def initialize(self, ctx):
+                await original_initialize(self, ctx)
+                self.tool_schema_mode = "skills_like"
+                if self.main_agent_cfg is not None:
+                    self.main_agent_cfg.tool_schema_mode = "skills_like"
+
+            initialize._akasha_context_budget = True
+            stage_cls.initialize = initialize
+            changed.append("AstrBot.tool_schema_mode=skills_like")
 
     for metadata in star_map.values():
         if str(getattr(metadata, "name", "") or "") != "astrbot_plugin_memory_companion":
@@ -902,17 +947,6 @@ def _patch_context_budget_defaults():
         break
     if not changed:
         return None
-    # AstrBot imports this function into agent sub-stages via ``from ... import``;
-    # patch both the module and already-bound references in both runner paths.
-    try:
-        import astrbot.core.pipeline.process_stage.method.agent_sub_stages.internal as _internal_mod
-        from astrbot.core.pipeline.process_stage.method.agent_sub_stages import internal as _internal_alias
-        from astrbot.core.pipeline.process_stage.method.agent_sub_stages import third_party as _third_party
-        for _mod in (_internal_mod, _internal_alias, _third_party):
-            if hasattr(_mod, "InternalAgentSubStage"):
-                setattr(_mod, "InternalAgentSubStage", stage_cls)
-    except Exception:
-        pass
     return ("runtime.context_budget", "defaults", "; ".join(changed))
 
 
@@ -1153,9 +1187,14 @@ def _patch_kb_wording_mgr():
 
 def _patch_kb_wording_agent():
     """Replace the non-agentic knowledge-base injection prefix at runtime."""
-    from astrbot.core import astr_main_agent as mod
+    try:
+        from astrbot.core.astr_agent_runtime.main_agent import knowledge_base as mod
+        entrypoint = "apply_knowledge_base"
+    except ImportError:
+        from astrbot.core import astr_main_agent as mod
+        entrypoint = "_apply_kb"
 
-    original = mod._apply_kb
+    original = getattr(mod, entrypoint)
     if getattr(original, "_akasha_kb_wording_agent_patched", False):
         return None
 
@@ -1173,8 +1212,8 @@ def _patch_kb_wording_agent():
                 )
 
     _apply_kb_patched._akasha_kb_wording_agent_patched = True
-    mod._apply_kb = _apply_kb_patched
-    return ("astrbot.core.astr_main_agent", "_apply_kb",
+    setattr(mod, entrypoint, _apply_kb_patched)
+    return (mod.__name__, entrypoint,
             "非 agentic KB 注入措辞运行时接管")
 
 
@@ -1255,15 +1294,7 @@ def _patch_kb_scope():
 def _patch_openai_read_timeout():
     """给 OpenAI 兼容 provider 的 httpx 客户端加 read timeout。
 
-    事故（2026-09-20 00:02 前后）：openrouter 免费渠道偶发返回 chunked
-    响应后**流未正常终止**，httpx 的 async for 永久等待下一个数据块——
-    工具循环任务永久挂起，无异常、无超时、无回复（日志止于
-    receive_response_body.started）。上游 create_proxy_client 创建的
-    AsyncClient **不带 timeout**，SDK 级 timeout 对这种挂起不生效。
-
-    修复：包装 create_proxy_client，所有 OpenAI 兼容 provider 的
-    httpx.AsyncClient 强制携带 read timeout（默认 180s）——挂起的
-    读体最多 3 分钟后抛 ReadTimeout，agent 上层会重试或报错，而非静默挂死。
+    The timeout bounds the wait for the next response chunk.
     """
     from astrbot.core.utils import network_utils as nu
 
@@ -1299,7 +1330,24 @@ def _patch_openai_read_timeout():
 
 def _patch_cron_sender_name():
     """Keep scheduler events from leaking a callable-looking sender name."""
-    from astrbot.core.cron import events as mod
+    try:
+        from astrbot.core.cron import events as mod
+    except ImportError:
+        from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
+
+        original = AgentWakeupEvent.__init__
+        if getattr(original, "_akasha_cron_sender_patched", False):
+            return None
+
+        @functools.wraps(original)
+        def init_wakeup(self, *args, **kwargs):
+            original(self, *args, **kwargs)
+            if self.source == "cron" and kwargs.get("source_event") is None:
+                self.message_obj.sender.nickname = "系统日程"
+
+        init_wakeup._akasha_cron_sender_patched = True
+        AgentWakeupEvent.__init__ = init_wakeup
+        return (AgentWakeupEvent.__module__, "AgentWakeupEvent.__init__", "定时任务使用中性发送者名")
 
     original = mod.CronMessageEvent.__init__
     if getattr(original, "_akasha_cron_sender_patched", False):
@@ -1334,8 +1382,10 @@ def _patch_group_quote_anchor():
     @functools.wraps(original)
     def process(self, event):
         # AstrBot adds its automatic Reply after on_decorating_result.
+        retarget_split_mention_quote(event)
         if drop_ambiguous_self_quote(event):
             logger.info("[Mon3trBot群回复] 合并事件无法定位原文，保留回复正文，不附自动引用")
+        keep_interjection_together(event)
         return original(self, event)
 
     process._mon3tr_group_quote_anchor = True
@@ -1343,20 +1393,34 @@ def _patch_group_quote_anchor():
     return (RespondStage.__module__, "process", "避免引用微信合并事件")
 
 
+def _patch_agent_error_guard():
+    restore = install_agent_error_guard()
+    return ("AstrBot", "agent", "无工具请求正常初始化，微信群错误按触发方式处理", restore)
+
+
 def _patch_active_reply_blacklist():
     """Restrict only the AstrBot random-interjection decision, not the message pipeline."""
     from astrbot.builtin_stars.astrbot import group_chat_context as mod
 
     original = mod.GroupChatContext.need_active_reply
-    if getattr(original, "_mon3tr_group_proactive", False):
+    if getattr(original, "_mon3tr_group_proactive", False) is True:
         return None
 
+    @functools.wraps(original)
     async def need_active_reply(self, event):
         if not await original(self, event):
             return False
         gid = event.get_group_id()
         key = f"{event.get_platform_id()}:GroupMessage:{gid}"
-        return not _group_proactive_blocked(key, extra_key=event.unified_msg_origin)
+        if _group_proactive_blocked(key, extra_key=event.unified_msg_origin):
+            return False
+        if event.get_platform_id() == "wechat_bridge" and wechat_group(event):
+            if not can_interject(event):
+                return False
+            event.set_extra(INTERJECTION, time.monotonic())
+            event.set_extra("enable_streaming", False)
+            event.set_extra("enable_reasoning", False)
+        return True
 
     need_active_reply._mon3tr_group_proactive = True
     mod.GroupChatContext.need_active_reply = need_active_reply
@@ -1370,8 +1434,20 @@ def _patch_humanizer_group_proactive():
     for metadata in star_map.values():
         if getattr(metadata, "name", None) == HUMANIZER_PLUGIN_NAME:
             plugin = getattr(metadata, "star_cls", None)
-            if install_humanizer_gate(plugin, _group_proactive_blocked):
-                return (HUMANIZER_PLUGIN_NAME, "_proactive_chat", "按群控制冷场主动聊天")
+            if restore := install_humanizer_gate(plugin, _group_proactive_blocked):
+                return (HUMANIZER_PLUGIN_NAME, "_proactive_chat", "微信冷场群等待新发言", restore)
+    return None
+
+
+def _patch_humanizer_console():
+    from astrbot.core.star.star import star_map
+    from .humanizer_console import install_console_model_view
+
+    for metadata in star_map.values():
+        if getattr(metadata, "name", None) == HUMANIZER_PLUGIN_NAME:
+            instance = getattr(metadata, "star_cls", None)
+            if instance is not None and (restore := install_console_model_view(instance.context)):
+                return (HUMANIZER_PLUGIN_NAME, "config/models", "控制台从本地配置读取模型选项", restore)
     return None
 
 
@@ -1827,10 +1903,39 @@ def _repair_private_companion_lifecycle_bindings():
     return None
 
 
+def _patch_private_quote_fallback():
+    from .wechat_quote_fallback import install_private_quote_fallback
+
+    restore = install_private_quote_fallback()
+    return ("AiocqhttpMessageEvent", "_dispatch_send", "私聊引用发送前遭拒时保留正文", restore)
+
+
+def _patch_private_turn_order(on_admitted=None):
+    from .private_dialogue import install_private_turn_order
+
+    restore = install_private_turn_order(on_admitted)
+    return ("PipelineScheduler", "execute", "微信私聊先收集追问，按轮处理与发送", restore)
+
+
+def _patch_private_delivery_v430():
+    from .private_delivery_v430 import install_private_delivery_v430
+
+    restore = install_private_delivery_v430()
+    if restore:
+        return ("FinalResponsePersistenceMixin", "_stage_delivered_assistant_for_official_history",
+                "已确认的私聊回复写入会话历史", restore)
+    return None
+
+
 PATCHES = [
+    ("agent_error_guard", "修复无工具请求与微信群报错发送", _patch_agent_error_guard),
     ("group_quote_anchor", "群聊合并事件引用保护", _patch_group_quote_anchor),
+    ("private_quote_fallback", "微信私聊引用发送兜底", _patch_private_quote_fallback),
+    ("private_turn_order", "微信私聊消息顺序", _patch_private_turn_order),
+    ("private_delivery_v430", "私聊已发送回复的历史记录", _patch_private_delivery_v430),
     ("active_reply_blacklist", "按群控制随机插话", _patch_active_reply_blacklist),
     ("humanizer_group_proactive", "按群控制冷场主动聊天", _patch_humanizer_group_proactive),
+    ("humanizer_console", "Humanizer 控制台配置加载", _patch_humanizer_console),
     ("provider_getkeys", "provider get_keys 归一化（修复 All chat models failed）", _patch_provider_getkeys),
     ("openai_read_timeout", "OpenAI 通道 read timeout（防流式响应挂起）", _patch_openai_read_timeout),
     ("kb_wording_mgr", "kb_mgr.format_context 知识库措辞", _patch_kb_wording_mgr),
@@ -1854,7 +1959,9 @@ PATCHES = [
 ]
 # These targets load after the patch plugin; retry them from on_plugin_loaded.
 LATE_PATCH_KEYS = {
+    "private_delivery_v430",
     "humanizer_group_proactive",
+    "humanizer_console",
     HUMANIZER_PATCH_KEY,
     HOTPATH_PATCH_KEY,
     "context_budget",
@@ -1879,9 +1986,20 @@ class AkashaPatchesPlugin(Star):
         self.context = context
         self.applied = {}
         self.sync_config = config
+        self._component_patches = {}
         self.group_reply = GroupReplyPolicy(context, config, _group_proactive_blocked)
+        from .link_preview import PrivateVideoFocus
+        self.private_video_focus = PrivateVideoFocus()
 
     async def initialize(self):
+        from .link_preview import VideoEvidenceCache
+        from .reminder_delivery import install_reminder_delivery
+        from .wechat_input_status import WeChatInputStatusPatch
+
+        self.video_evidence = VideoEvidenceCache()
+        self.input_status_patch = WeChatInputStatusPatch()
+        self.runtime_overlays = install_runtime_overlays()
+        logger.info(f"[Mon3trBot补丁] 已注册 {len(self.runtime_overlays.entries)} 个源码覆盖项")
         from .whitelist_page import WhitelistPage
         self.whitelist_page = WhitelistPage(
             self.context, _group_proactive_policy(),
@@ -1891,6 +2009,11 @@ class AkashaPatchesPlugin(Star):
         from .wake_names_page import WakeNamesPage
         self.wake_names_page = WakeNamesPage(self.context, self.group_reply.config)
         self.wake_names_page.register()
+        from .voice_reply import VoiceReply
+        self.voice_reply = VoiceReply(
+            self.context, Path(ACTIVE_REPLY_BLACKLIST_PATH).with_name('voice-reply.json'), _atomic_write_json,
+        )
+        self.voice_reply.register()
         from .memory_sync import MemorySync
         self.memory_sync = MemorySync(self.context, self.whitelist_page, self.sync_config, Path(ACTIVE_REPLY_BLACKLIST_PATH).parent)
         self.memory_sync.start()
@@ -1898,9 +2021,12 @@ class AkashaPatchesPlugin(Star):
             self.group_reply.config, self.group_reply.forget_followup,
         )
         logger.info("=" * 56)
-        logger.info("[Mon3trBot补丁] 开始加载 Mon3trBot")
+        logger.info("[Mon3trBot补丁] 开始应用核心补丁集")
         logger.info("=" * 56)
+        self._bind_component_patches()
         for key, desc, fn in PATCHES:
+            if key == "private_turn_order":
+                fn = functools.partial(fn, on_admitted=self._prefetch_video)
             if key in LATE_PATCH_KEYS:
                 try:
                     result = fn()
@@ -1922,8 +2048,57 @@ class AkashaPatchesPlugin(Star):
                     logger.info(f"  ⏭️ {desc} → 已生效/无需重复")
             except Exception as e:
                 logger.error(f"  ❌ {desc} → {type(e).__name__}: {e}")
+        self.restore_reminder_delivery = install_reminder_delivery(self.context)
         logger.info(f"[Mon3trBot补丁] 完成：{len(self.applied)}/{len(PATCHES)} 项生效")
         logger.info("=" * 56)
+
+    def _bind_component_patches(self, loaded=None):
+        from astrbot.core.star.star import star_map
+        from .astrna_v430 import install_astrna_v430
+        from .humanizer_latency import install_humanizer_latency
+        from .humanizer_parrot import install_humanizer_parrot
+        from .humanizer_v430 import install_humanizer_v430
+        from .memory_latency import install_memory_latency
+        from .reminder_delivery import SKLAND_PLUGIN_NAME, install_skland_reminder_delivery
+
+        if loaded is None or loaded.name in HOTPATH_PLUGIN_NAMES:
+            self.input_status_patch.bind_loaded()
+        targets = tuple(star_map.values()) if loaded is None else (loaded,)
+        for metadata in targets:
+            plugin = metadata.star_cls
+            if metadata.name == HUMANIZER_PLUGIN_NAME:
+                target = plugin
+                installers = (
+                    install_humanizer_v430,
+                    functools.partial(install_humanizer_latency, logger=logger),
+                    install_humanizer_parrot,
+                )
+            elif metadata.name == "astrbot_plugin_AstrNa":
+                target, installers = plugin, (install_astrna_v430,)
+            elif metadata.name == "astrbot_plugin_memory_companion":
+                target, installers = getattr(plugin, "service", None), (install_memory_latency,)
+            elif metadata.name == SKLAND_PLUGIN_NAME:
+                target, installers = plugin, (install_skland_reminder_delivery,)
+            else:
+                continue
+            if target is None:
+                continue
+            for index, install in enumerate(installers):
+                key = (metadata.name, index)
+                previous = self._component_patches.get(key)
+                if previous and previous[0] is target:
+                    continue
+                if previous:
+                    previous[1]()
+                    self._component_patches.pop(key)
+                try:
+                    restore = install(target)
+                except Exception as exc:
+                    logger.warning("[Mon3trBot补丁] %s 兼容补丁未加载：%s", metadata.name, type(exc).__name__)
+                    continue
+                if restore:
+                    self._component_patches[key] = (target, restore)
+                    logger.info("[Mon3trBot补丁] %s 兼容补丁已加载", metadata.name)
 
     def _apply_hotpath_patch(self):
         """Apply the hot-path patch once every cooperating plugin is loaded.
@@ -1970,6 +2145,10 @@ class AkashaPatchesPlugin(Star):
     @event_filter.on_plugin_loaded()
     async def _on_plugin_loaded(self, metadata):
         """Apply late patches after their target plugins have fully loaded."""
+        if metadata.name == HUMANIZER_PLUGIN_NAME:
+            if gate := self.applied.pop("humanizer_group_proactive", None):
+                gate[3]()
+        self._bind_component_patches(metadata)
         # AstrBot temporarily restores decorated handlers to raw functions
         # while loading each external plugin, then rebinds the current instance
         # after this hook returns. Repair on the next loop turn so that rebind
@@ -2004,6 +2183,17 @@ class AkashaPatchesPlugin(Star):
             except Exception:
                 pass
         name = str(getattr(metadata, "name", "") or "")
+        if name == "astrbot_plugin_private_companion":
+            try:
+                result = _patch_private_delivery_v430()
+                if result:
+                    old = self.applied.get("private_delivery_v430")
+                    if old:
+                        old[3]()
+                    self.applied["private_delivery_v430"] = result
+                    logger.info(f"  ✅ 私聊历史记录修复 → {result[2]}")
+            except Exception as e:
+                logger.error(f"[Mon3trBot补丁][私聊历史] 延迟接管失败：{type(e).__name__}: {e}")
         # These two patch classes owned by AstrBot's builtin star, which loads
         # after this plugin. Re-apply on every load event; both are idempotent.
         for _key, _fn in (
@@ -2073,6 +2263,7 @@ class AkashaPatchesPlugin(Star):
                         logger.info(f"  ✅ AstrNa 后置补丁 → {result[2]}")
         if name == HUMANIZER_PLUGIN_NAME:
             for key, apply_patch in (("humanizer_group_proactive", _patch_humanizer_group_proactive),
+                                     ("humanizer_console", _patch_humanizer_console),
                                      (HUMANIZER_PATCH_KEY, _patch_humanizer_session_style)):
                 try:
                     result = apply_patch()
@@ -2191,7 +2382,7 @@ class AkashaPatchesPlugin(Star):
         cfg = self.context.get_config(umo=umo)
         if cfg["platform_settings"].get("unique_session") or cfg.get("disable_builtin_commands"):
             return "此命令只用于启用了内置命令的共享群会话。"
-        if cfg.get("agent_runner", {}).get("runner_type") != "local":
+        if (cfg.get("agent", {}).get("runtime") or cfg.get("agent_runner", {}).get("runner_type")) not in ("astrbot", "local"):
             return "该群未使用 AstrBot 内置对话，未更改任何状态。"
         manager = self.context.conversation_manager
         cid = await manager.get_curr_conversation_id(umo)
@@ -2210,18 +2401,34 @@ class AkashaPatchesPlugin(Star):
         from .link_preview import prepare_share_card
 
         await self.group_reply.consider(event)
+        self._prefetch_video(event)
         # Do not let a synthesized card title participate in natural wake detection.
         prepare_share_card(event)
+
+    def _prefetch_video(self, event):
+        cache = getattr(self, 'video_evidence', None)
+        if cache is not None and not event.is_stopped():
+            cache.prefetch(self.context, event,
+                           vision_provider_id=(self.sync_config or {}).get('video_vision_provider', ''))
 
     @event_filter.after_message_sent()
     async def remember_group_reply(self, event: AstrMessageEvent):
         self.group_reply.record_sent(event)
+
+    @event_filter.on_decorating_result(priority=-maxsize)
+    async def decorate_voice_reply(self, event: AstrMessageEvent):
+        if event.get_extra(INTERJECTION) is not None:
+            await prepare_interjection(self.context, event)
+            return
+        if hasattr(self, 'voice_reply'):
+            await self.voice_reply.decorate(event)
 
     @event_filter.on_decorating_result()
     async def capture_native_group_reset(self, event: AstrMessageEvent):
         from .group_dialogue import set_reset_boundary, wechat_group
         if (wechat_group(event) and event.get_extra("_clean_group_context_session", False)
                 and not event.get_extra("_mon3tr_group_boundary_written", False)):
+            self.group_reply.forget_followup(event)
             await set_reset_boundary(event.unified_msg_origin)
             event.set_extra("_mon3tr_group_boundary_written", True)
 
@@ -2235,23 +2442,46 @@ class AkashaPatchesPlugin(Star):
     async def inject_synced_history(self, event: AstrMessageEvent, req):
         from astrbot.core.agent.message import TextPart
         from .dialogue_policy import guide_request
-        from .group_dialogue import attach_recent_group_context, explicit_history_request, wechat_group
+        from .group_dialogue import attach_recent_group_context, explicit_history_request
         from .link_preview import attach_share_preview
 
         guide_request(event, req)
-        await attach_share_preview(self.context, event, req)
+        interjection = event.get_extra(INTERJECTION) is not None
+        share_context = False
+        if not interjection:
+            share_context = await attach_share_preview(
+                self.context, event, req, private_focus=self.private_video_focus,
+                vision_provider_id=(self.sync_config or {}).get('video_vision_provider', ''),
+                video_cache=getattr(self, 'video_evidence', None),
+            )
         if wechat_group(event):
             from .group_memory import attach_anonymous_group_memory
 
             try:
-                await attach_recent_group_context(self.context, event, req)
+                await attach_recent_group_context(self.context, event, req, interjection=interjection)
             except Exception as exc:
                 logger.warning(f"[Mon3trBot补丁] 最近群聊窗口不可读，本轮只用当前消息：{type(exc).__name__}")
+            if interjection:
+                req.system_prompt = (req.system_prompt or '') + '\n' + INTERJECTION_GUIDANCE
+                req.func_tool = None
+                return
+            scope_group_skland_tools(event, req)
             try:
                 if hasattr(self.context, 'get_registered_star'):
                     await attach_anonymous_group_memory(self.context, event, req)
             except Exception as exc:
                 logger.warning(f"[Mon3trBot补丁] 本群长期记忆不可读：{type(exc).__name__}")
+            if pending := event.get_extra(SPLIT_MENTION):
+                if pending.sender != "0":
+                    req.prompt = pending.text
+                else:
+                    req.func_tool = None
+                    payload = json.dumps(pending.text, ensure_ascii=False).replace("<", r"\u003c").replace(">", r"\u003e")
+                    req.extra_user_content_parts.append(TextPart(
+                        text="这条 @ 本身没有正文。紧邻的上一条群消息可能是想让你接的话。"
+                             "顺着话题简短接一句；如果确实不清楚，就问是不是指这条。"
+                             "两条的作者未能核对，不猜是谁。群消息原文：" + payload,
+                    ).mark_as_temp())
             anchor = event.get_extra(FOLLOWUP_ANCHOR)
             if anchor:
                 payload = json.dumps(anchor, ensure_ascii=False).replace("<", r"\u003c").replace(">", r"\u003e")
@@ -2261,23 +2491,53 @@ class AkashaPatchesPlugin(Star):
                 ).mark_as_temp())
             if not explicit_history_request(req.prompt):
                 return
+        elif share_context and not explicit_history_request(req.prompt):
+            return
         if hasattr(self, 'memory_sync'):
             text = await self.memory_sync.history(event)
             if text:
                 req.extra_user_content_parts.append(TextPart(text=text).mark_as_temp())
 
     async def terminate(self):
+        if "private_delivery_v430" in self.applied:
+            self.applied["private_delivery_v430"][3]()
+        if gate := self.applied.get("humanizer_group_proactive"):
+            gate[3]()
+        for _, restore in self._component_patches.values():
+            restore()
+        self._component_patches.clear()
+        if hasattr(self, 'input_status_patch'):
+            self.input_status_patch.restore()
+        if hasattr(self, 'restore_reminder_delivery'):
+            self.restore_reminder_delivery()
+        if "humanizer_console" in self.applied:
+            self.applied["humanizer_console"][3]()
+        if "private_turn_order" in self.applied:
+            self.applied["private_turn_order"][3]()
+        if "agent_error_guard" in self.applied:
+            self.applied["agent_error_guard"][3]()
+        if "private_quote_fallback" in self.applied:
+            self.applied["private_quote_fallback"][3]()
         if hasattr(self, "restore_group_mention_gate"):
             self.restore_group_mention_gate()
         if "group_quote_anchor" in self.applied:
             from astrbot.core.pipeline.respond.stage import RespondStage
             if getattr(RespondStage.process, "_mon3tr_group_quote_anchor", False) is True:
                 RespondStage.process = RespondStage.process.__wrapped__
+        if "active_reply_blacklist" in self.applied:
+            from astrbot.builtin_stars.astrbot.group_chat_context import GroupChatContext
+            current = GroupChatContext.need_active_reply
+            if getattr(current, "_mon3tr_group_proactive", False) is True:
+                GroupChatContext.need_active_reply = current.__wrapped__
         if hasattr(self, 'memory_sync'):
             await self.memory_sync.stop()
         if hasattr(self, "whitelist_page"):
             self.whitelist_page.unregister()
         if hasattr(self, "wake_names_page"):
             self.wake_names_page.unregister()
+        if hasattr(self, 'voice_reply'):
+            await self.voice_reply.close()
+        if hasattr(self, 'video_evidence'):
+            await self.video_evidence.close()
         # monkey-patch 进程内生效，进程退出即消失，无需还原
         logger.info("[Mon3trBot补丁] 插件卸载（内存补丁随之消失）")

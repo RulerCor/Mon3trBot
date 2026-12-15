@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN" data-ef-variant="site">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mon3trBot 语音回复</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<main>
+  <header><div class="eyebrow">// MON3TRBOT</div><h1>语音回复</h1></header>
+  <form id="settings" hidden>
+    <section aria-label="语音设置">
+      <label class="row switch"><strong>自动发送微信语音</strong><input id="enabled" type="checkbox" role="switch"></label>
+      <label class="row"><strong>语音提供商</strong><select id="provider"></select></label>
+      <p id="provider-status" hidden></p>
+    </section>
+    <section aria-label="发送概率">
+      <div class="row"><strong>发送概率预设</strong><div class="presets" id="presets"></div></div>
+      <label class="row"><strong>私聊概率</strong><span class="percent"><input id="private" type="number" min="0" max="100" step="1" required> %</span></label>
+      <label class="row"><strong>群聊概率</strong><span class="percent"><input id="group" type="number" min="0" max="100" step="1" required> %</span></label>
+    </section>
+  </form>
+  <footer>
+    <button id="reload" type="button" disabled>重新读取</button>
+    <button id="save" type="submit" form="settings" class="primary" disabled>保存设置</button>
+  </footer>
+  <p id="status" role="status" aria-live="polite">正在读取设置…</p>
+  <details>
+    <summary>使用说明</summary>
+    <p>开启后，符合条件的短文本回复按概率发成一条语音。填 0% 可关闭对应的私聊或群聊语音。链接、代码、带附件的回复，以及合成失败的回复沿用原格式。</p>
+    <p>单条语音单独发送。使用 AstrBot 的模型提供商管理音色或接入 M3 服务。全局 TTS 可保持关闭，由此页独立控制微信回复。</p>
+  </details>
+</main>
+<script src="/api/plugin/page/bridge-sdk.js"></script>
+<script src="./page.js"></script>
+</body>
+</html>

@@ -1,0 +1,4 @@
+# Optional local ASR for short public Bilibili videos; see README for model setup.
+faster-whisper>=1.2,<1.3
+# faster-whisper 1.2 still passes metadata_errors, which PyAV 19 removed.
+av>=18,<19

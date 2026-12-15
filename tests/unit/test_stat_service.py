@@ -1,3 +1,4 @@
+import sys
 import time
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -6,8 +7,11 @@ from unittest.mock import MagicMock, Mock
 import pytest
 
 import astrbot.dashboard.services.stat_service as stat_service
-from astrbot.core.computer import process_sandbox
-from astrbot.core.computer.process_sandbox import SandboxRunResult, SandboxTimeoutError
+from astrbot.core.astr_agent_runtime.computer import process_sandbox
+from astrbot.core.astr_agent_runtime.computer.process_sandbox import (
+    SandboxRunResult,
+    SandboxTimeoutError,
+)
 from astrbot.dashboard.services.stat_service import StatService
 
 
@@ -36,8 +40,9 @@ def _make_service(db) -> StatService:
         ("Darwin", "arm64", "/usr/bin/sandbox-exec", "seatbelt", "detected"),
         ("Darwin", "x86_64", None, "seatbelt", "missing"),
         ("Darwin", "arm64", "/opt/bin/sandbox-exec", "seatbelt", "missing"),
-        ("Windows", "AMD64", None, None, "unsupported"),
-        ("Windows", "ARM64", None, None, "unsupported"),
+        ("Windows", "AMD64", None, "appcontainer", "detected"),
+        ("Windows", "ARM64", None, "appcontainer", "detected"),
+        ("Windows", "AMD64", "/usr/bin/bwrap", "appcontainer", "detected"),
         ("FreeBSD", "", None, None, "unsupported"),
     ],
 )
@@ -77,7 +82,11 @@ def test_runtime_detects_platform_dependencies(
         factory.assert_called_once_with()
         sandbox.run.assert_called_once()
         args, kwargs = sandbox.run.call_args
-        assert args[0] == ["/bin/sh", "-c", ":"]
+        assert args[0] == (
+            [sys.executable, "-I", "-c", "pass"]
+            if system == "Windows"
+            else ["/bin/sh", "-c", ":"]
+        )
         assert args[1].filesystem_scope == "workspace"
         assert args[1].allow_network is False
         assert not args[1].workspace.exists()
@@ -86,7 +95,7 @@ def test_runtime_detects_platform_dependencies(
         factory.assert_not_called()
 
 
-@pytest.mark.parametrize("system", ["Linux", "Darwin"])
+@pytest.mark.parametrize("system", ["Linux", "Darwin", "Windows"])
 @pytest.mark.parametrize(
     ("outcome", "error"),
     [
@@ -140,7 +149,11 @@ def test_runtime_reports_sandbox_startup_failure(
     service = _make_service(MagicMock())
 
     assert service.runtime["sandbox"] == {
-        "backend": "bubblewrap" if system == "Linux" else "seatbelt",
+        "backend": {
+            "Linux": "bubblewrap",
+            "Darwin": "seatbelt",
+            "Windows": "appcontainer",
+        }[system],
         "status": "unavailable",
         "error": error,
     }
@@ -154,26 +167,33 @@ async def test_get_stat_aggregates_platform_stats(temp_db):
     """Seeded rows must aggregate into windowed platform sums and a global total."""
     now = datetime.now()
     seed = [
-        ("aiocqhttp", 3, now - timedelta(hours=1)),
-        ("aiocqhttp", 5, now - timedelta(hours=1, minutes=30)),
-        ("qqofficial", 2, now - timedelta(hours=2)),
-        ("webchat", 7, now - timedelta(minutes=10)),
+        ("minecraft-bot", "minecraft", 3, now - timedelta(hours=1)),
+        ("minecraft-bot", "minecraft", 5, now - timedelta(hours=1, minutes=30)),
+        ("qqofficial", "qq_official", 2, now - timedelta(hours=2)),
+        ("webchat", "webchat", 7, now - timedelta(minutes=10)),
         # Outside the 24h window: counted in the total but not in window stats.
-        ("aiocqhttp", 4, now - timedelta(hours=26)),
+        ("minecraft-bot", "minecraft", 4, now - timedelta(hours=26)),
     ]
-    for platform_id, count, ts in seed:
-        await temp_db.insert_platform_stats(platform_id, platform_id, count, ts)
+    for platform_id, platform_type, count, ts in seed:
+        await temp_db.insert_platform_stats(platform_id, platform_type, count, ts)
 
     result = await _make_service(temp_db).get_stat(86400)
 
     # Global total counts every row, including the one outside the window.
     assert result["message_count"] == 21
 
-    # Windowed per-platform sums, serialized with the legacy response keys.
-    platform = {entry["name"]: entry["count"] for entry in result["platform"]}
-    assert platform == {"aiocqhttp": 8, "qqofficial": 2, "webchat": 7}
+    # Windowed per-instance sums include the adapter type for icon lookup.
+    platform = {
+        entry["name"]: (entry["platform_type"], entry["count"])
+        for entry in result["platform"]
+    }
+    assert platform == {
+        "minecraft-bot": ("minecraft", 8),
+        "qqofficial": ("qq_official", 2),
+        "webchat": ("webchat", 7),
+    }
     for entry in result["platform"]:
-        assert set(entry) == {"name", "count", "timestamp"}
+        assert set(entry) == {"name", "platform_type", "count", "timestamp"}
 
     # Hourly buckets cover [now - offset, now) in ascending order.
     series = result["message_time_series"]
@@ -197,6 +217,8 @@ async def test_get_stat_aggregates_platform_stats(temp_db):
         "cpu_percent",
         "thread_count",
         "start_time",
+        "daily_usage",
+        "system",
     }
 
 
@@ -221,12 +243,23 @@ async def test_provider_token_ranking_includes_umo_display_names(temp_db):
     await temp_db.insert_provider_stat(
         umo=aliased_umo,
         provider_id="provider-1",
-        stats={"token_usage": {"input_other": 3, "input_cached": 4, "output": 5}},
+        status="aborted",
+        stats={
+            "token_usage": {"input_other": 3, "input_cached": 4, "output": 5},
+            "start_time": 100,
+            "end_time": 102,
+            "time_to_first_token": 0.25,
+        },
     )
     await temp_db.insert_provider_stat(
         umo=raw_umo,
         provider_id="provider-1",
-        stats={"token_usage": {"input_other": 1, "input_cached": 1, "output": 1}},
+        status="error",
+        stats={
+            "token_usage": {"input_other": 1, "input_cached": 1, "output": 1},
+            "start_time": 100,
+            "end_time": 104,
+        },
     )
     await temp_db.upsert_umo_alias(
         umo=aliased_umo,
@@ -241,6 +274,11 @@ async def test_provider_token_ranking_includes_umo_display_names(temp_db):
     }
     result = await service.get_provider_token_stats(1)
 
+    assert result["range_total_calls"] == 2
+    assert result["range_success_rate"] == 0.5
+    assert result["range_avg_ttft_ms"] == 250
+    assert result["range_avg_duration_ms"] == 3000
+    assert result["range_avg_tpm"] == 60
     assert result["range_by_umo"] == [
         {
             "umo": aliased_umo,

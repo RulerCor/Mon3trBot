@@ -1,45 +1,59 @@
 # Mon3trBot
 
-**面向微信的 AstrBot 后端** · **An AstrBot-based backend for WeChat**
+面向微信的 AstrBot 后端 · An AstrBot backend for WeChat
 
 [中文](#中文) · [English](#english) · [WeRC](https://github.com/RulerCor/WeRC) · [RCBridge](https://github.com/RulerCor/RCBridge) · [AstrBot](https://github.com/AstrBotDevs/AstrBot)
 
 ## 中文
 
-- **自然群聊**：支持点名、追问、引用和近期上下文，逐群控制主动插话。
-- **会话管理**：在面板内编辑白名单、管理员和唤醒称呼，按会话或日期后台补读 WeRC 历史。
-- **丰富消息**：识读 B 站分享，缓存微信表情，可把选好的表情以 GIF 发送。
+- **群聊与私聊** — 支持点名、追问、引用和近期上下文。可按群开关主动插话；主动私聊围绕具体话题开场。
+- **丰富消息** — B 站分享可结合可用字幕、预览画面和用户评论理解。支持 GIF 表情和可选的微信原生语音回复。
+- **会话管理** — 在面板设置白名单、管理员和唤醒称呼，按会话和日期补读 WeRC 历史。
 
-**安装**（Python 3.12+、[uv](https://docs.astral.sh/uv/)）：
+**安装**需要 Python 3.12 以上和 [uv](https://docs.astral.sh/uv/)。在源码根目录创建虚拟环境，再进入专用的运行目录。
 
 ```sh
-uv sync
-uv run python mon3trbot/install.py
-uv run python main.py
+uv venv
+uv pip install -r mon3trbot/requirements.txt
+mkdir instance
+cd instance
 ```
 
-在 `http://127.0.0.1:6185` 配置模型和 **OneBot v11 反向 WebSocket** 机器人，平台 ID 设为 `wechat_bridge`。另行安装 **[WeRC](https://github.com/RulerCor/WeRC)** 与 **[RCBridge](https://github.com/RulerCor/RCBridge)**，让 RCBridge 接入 WeRC 并连接该 OneBot 地址。本仓库只提供 Bot 后端。
+PowerShell 使用 `..\.venv\Scripts\Activate.ps1`，macOS 或 Linux 使用 `source ../.venv/bin/activate`。在运行目录中执行：
 
-历史补读可在 Mon3trBot 插件配置中指定本机 WeRC 连接文件或 RCBridge 的配置文件，再到「记忆同步」选择范围。群长期摘要可搭配 Memory Companion 插件使用。
+```sh
+astrbot init --yes
+python ../mon3trbot/install.py
+python data/plugins/akasha_rc_patches/bootstrap.py run
+```
+
+在 AstrBot 面板配置模型和 OneBot v11 反向 WebSocket，平台 ID 填 `wechat_bridge`。分别安装 WeRC 和 RCBridge，再让 RCBridge 连接 WeRC 与 OneBot。主动私聊需要选装 Humanizer 并启用其主动发送设置；原生语音需要配置 TTS。更新已有实例前先备份 `data/`，在该实例目录重新执行插件安装命令后重启。
 
 ## English
 
-- **Natural group chat:** Name-based wake-up, follow-ups, quotes, and recent context, with per-group controls for proactive replies.
-- **Conversation controls:** Edit allowlists, admins, and wake names in the dashboard; backfill WeRC history by chat and date range.
-- **Rich messages:** Preview Bilibili shares and recognize, cache, and send selected WeChat stickers as GIFs.
+- **Group and private chat** — Name-based wake-up, follow-ups, quotes, and recent context. Control proactive replies per group. Proactive DMs open with a concrete topic.
+- **Rich messages** — Understand Bilibili shares using available captions, preview frames, and nearby comments. Send GIF stickers and optional native WeChat voice replies.
+- **Conversation controls** — Manage allowlists, admins, and wake names in the dashboard. Backfill WeRC history by conversation and date range.
 
-**Install** (Python 3.12+ and [uv](https://docs.astral.sh/uv/)):
+**Installation** requires Python 3.12 or newer and [uv](https://docs.astral.sh/uv/). From the source root, create a virtual environment and enter a dedicated instance directory.
 
 ```sh
-uv sync
-uv run python mon3trbot/install.py
-uv run python main.py
+uv venv
+uv pip install -r mon3trbot/requirements.txt
+mkdir instance
+cd instance
 ```
 
-Set up a model and a **OneBot v11 reverse WebSocket** bot at `http://127.0.0.1:6185`. Set the platform ID to `wechat_bridge`. Install **[WeRC](https://github.com/RulerCor/WeRC)** and **[RCBridge](https://github.com/RulerCor/RCBridge)** separately, then connect RCBridge to WeRC and the OneBot endpoint. This repository ships only the bot backend.
+Activate the environment with `..\.venv\Scripts\Activate.ps1` on PowerShell or `source ../.venv/bin/activate` on macOS or Linux. From the instance directory, run:
 
-For history sync, point the Mon3trBot plugin to a local WeRC connection file or the RCBridge config, then choose the scope in **记忆同步 (History Sync)**. For long-term group summaries, use the optional Memory Companion plugin.
+```sh
+astrbot init --yes
+python ../mon3trbot/install.py
+python data/plugins/akasha_rc_patches/bootstrap.py run
+```
+
+Configure a model and a OneBot v11 reverse WebSocket adapter in the AstrBot dashboard. Set the platform ID to `wechat_bridge`. Install WeRC and RCBridge separately, then connect RCBridge to WeRC and the OneBot endpoint. Proactive DMs require Humanizer with proactive messaging enabled. Native voice replies require a TTS provider. To upgrade an existing instance, back up `data/`, rerun the plugin installer from that instance directory, and restart the bot.
 
 ## 许可 / License
 
-基于 [AstrBot](https://github.com/AstrBotDevs/AstrBot) · Forked from [AstrBot](https://github.com/AstrBotDevs/AstrBot) · [AGPL-3.0](LICENSE)
+基于 AstrBot · Forked from AstrBot · [AGPL-3.0](LICENSE)

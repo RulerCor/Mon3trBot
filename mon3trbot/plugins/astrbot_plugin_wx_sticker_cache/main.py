@@ -598,9 +598,7 @@ class WxStickerCache(Star):
     def _extract_sticker_blobs(self, event: AstrMessageEvent) -> list[tuple[str, bytes]]:
         """从消息链里取出表情图片的 (md5, 字节)。
 
-        判据：OneBot image 段 + 桥接标记的表情特征。桥接解析层投递的
-        表情是 GIF（实测 300x300 GIF89a），但**不能只靠格式判断** ——
-        用户发的动图也是 GIF。所以优先看有没有附带的表情标记。
+        读取 OneBot 图像段。JPEG 必须带表情标记，GIF 可直接进入缓存。
         """
         out: list[tuple[str, bytes]] = []
         try:
@@ -615,13 +613,7 @@ class WxStickerCache(Star):
             blob = self._read_segment_bytes(seg)
             if not blob:
                 continue
-            # 表情判据：
-            #   GIF —— 桥接解析层投递的表情是 GIF（实测 300x300 GIF89a）；
-            #           用户发的动图也是 GIF，宁可多收（落到素材池无害）
-            #   JPEG —— 主人的静态表情实测是 JPEG（灰绿主题 16 张全为
-            #           opaque JPEG）。为避免把聊天照片也当表情，JPEG 仅在
-            #           「消息链里还有 [表情] 文本标记」时收取（桥接解析层
-            #           会把 emoji XML 转成 [表情] 文本 + image 段的组合）
+            # 普通 JPEG 照片需要表情标记才进入缓存。
             is_gif = blob.startswith(b"GIF8")
             is_jpg = blob[:3] == b"\xff\xd8\xff"
             if not is_gif and not (is_jpg and self._chain_has_sticker_mark(chain)):
@@ -870,9 +862,6 @@ class WxStickerCache(Star):
         if self.cache is None:
             return '{"status":"error","message":"插件未初始化。"}'
 
-        # 诊断（2026-09-30）：工具被模型调用的第一时间打 INFO——
-        # 若日志里长期看不到本行而名单注入正常，即「模型不选」，
-        # 去调提示词；若连注入诊断都显示名单丢失，即「名单没到达」。
         logger.info(f"[StickerCache] 🛠️ send_sticker 被调用: name={name!r} "
                     f"caption={caption!r} session={event.unified_msg_origin}")
 

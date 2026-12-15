@@ -1,4 +1,5 @@
 {
+  "video_vision_provider":{"description":"B 站视频识图提供商 ID（可选）","type":"string","default":"","hint":"只用于解读公开视频抽样画面。留空时使用该会话配置的默认识图提供商。"},
   "sync_connection_file":{"description":"WeRC 连接文件（本机绝对路径）","type":"string","default":"","hint":"可直接填 RCBridge 正在使用的 profile/config.json，或填 WeRC 导出的连接 JSON。留空使用本插件数据目录的 werc-readonly.json。插件只读取消息，不发送。"},
   "sync_platform":{"description":"对应 WeRC 账号的 OneBot 平台 ID","type":"string","default":"wechat_bridge"},
   "sync_source":{"description":"历史来源（每个账号/平台一次只使用一种，避免来源间重复）","type":"string","options":["native","recovered"],"default":"native","hint":"native：原生观测。recovered：微信本地来源已启用自动补读时可用，保留其消息时间。来源切换后需单独选择会话。"},

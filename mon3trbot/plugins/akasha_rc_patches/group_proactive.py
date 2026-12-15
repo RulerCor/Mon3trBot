@@ -1,7 +1,87 @@
 """Per-group permission to speak without a user request (not access control)."""
 import hashlib
 import json
+import re
+import time
 from pathlib import Path
+
+from astrbot.api import logger
+from astrbot.api.message_components import Plain, Reply
+
+from .group_dialogue import PLATFORM
+from .group_reply import group_body, normalize
+
+
+INTERJECTION = '_mon3tr_group_interjection'
+INTERJECTION_WINDOW = 25
+INTERJECTION_LIMIT = 80
+INTERJECTION_SILENCE = '[SILENT]'
+INTERJECTION_GUIDANCE = (
+    '你是一位正在看群消息的群友，这一轮没有人在向你提问。只针对最新发言接一句：'
+    '直接说自己的观点、态度或一个具体补充。用口语，尽量一句，最多两句，总共不超过 80 字。'
+    '不复述刚才谁说了什么，不概括群话题，不打招呼，不做助理式解释，不用追问硬接。'
+    '上下文只用于理解指代；话题切换后跟最新一句。看不懂或没有值得补充的内容时只输出 [SILENT]。'
+)
+_SENTENCE = re.compile(r'[^。！？!?\n]+[。！？!?]*')
+_RECAP = re.compile(
+    r'^(?:(?:简单|先|总的来说|总结)(?:总结|回顾|复述)?(?:一下|来说)?[：:，,]|'
+    r'(?:刚才|前面|刚刚)?(?:大家|你们)(?:刚才|刚刚|前面|都|在|正|刚)*(?:聊|说|提到|讨论)|'
+    r'(?:关于|说到)(?:刚才|前面|刚刚)(?:的话题|聊的|说的))'
+)
+
+
+def can_interject(event):
+    text, ambiguous = group_body(event)
+    return bool(text and not ambiguous and not text.startswith(('/', '@')))
+
+
+def interjection_text(text, source):
+    text = text.strip()
+    if not text or INTERJECTION_SILENCE in text.upper():
+        return ''
+    source_key = normalize(source).strip('。！？!?,，. ')
+    selected = []
+    for match in _SENTENCE.finditer(text):
+        sentence = match[0].strip()
+        if not sentence or _RECAP.match(sentence) or normalize(sentence).strip('。！？!?,，. ') == source_key:
+            continue
+        if len(''.join(selected)) + len(sentence) > INTERJECTION_LIMIT:
+            break
+        selected.append(sentence)
+        if len(selected) == 2:
+            break
+    return ''.join(selected)
+
+
+async def prepare_interjection(context, event):
+    result = event.get_result()
+    if not result or not result.is_llm_result():
+        return
+    text, _ = group_body(event)
+    output = interjection_text(result.get_plain_text(), text)
+    stale = time.monotonic() - event.get_extra(INTERJECTION) > INTERJECTION_WINDOW
+    current_id = event.get_extra('_current_platform_message_history_id')
+    if output and not stale and isinstance(current_id, int):
+        try:
+            rows = await context.message_history_manager.get(PLATFORM, event.unified_msg_origin, page_size=4)
+            stale = any(row.id is not None and row.id > current_id and row.content.get('type') == 'user'
+                        for row in rows if isinstance(row.content, dict))
+        except Exception as exc:
+            logger.debug(f'[Mon3trBot插话] 无法检查是否有更新发言（{type(exc).__name__}）')
+    if stale or not output:
+        result.chain.clear()
+        event.stop_event()
+        logger.info('[Mon3trBot插话] %s，跳过发送', '群聊已继续' if stale else '没有可补充内容')
+        return
+    result.chain = [part for part in result.chain if isinstance(part, Reply)] + [Plain(output)]
+
+
+def keep_interjection_together(event):
+    if event.get_extra(INTERJECTION) is None or not (result := event.get_result()):
+        return
+    text = ''.join(part.text for part in result.chain if isinstance(part, Plain))
+    if text and all(isinstance(part, (Reply, Plain)) for part in result.chain):
+        result.chain = [part for part in result.chain if isinstance(part, Reply)] + [Plain(text)]
 
 
 def group_key(value):
@@ -76,19 +156,21 @@ class GroupProactivePolicy:
 
 
 def install_humanizer_gate(plugin, blocked):
-    """Keep the original scheduler and its private/explicit send behavior."""
+    """Keep silence-triggered chat outside WeRC groups, which have live interjections."""
     start = getattr(plugin, '_proactive_chat', None)
     abort = getattr(plugin, '_proactive_send_aborted', None)
     if not callable(start) or not callable(abort):
         return False
     if getattr(start, '_mon3tr_proactive_gate', False) is True:
-        return True
+        return start._mon3tr_proactive_gate_restore
 
     def prohibited(umo):
         # AstrBot's isolated session can still carry a sender_id_group_id session ID on OneBot.
         parts = umo.split(':', 2)
         if len(parts) != 3 or parts[1] != 'GroupMessage':
             return False
+        if parts[0] == PLATFORM:
+            return True
         key = f'{parts[0]}:GroupMessage:{parts[2].rsplit("_", 1)[-1]}'
         return blocked(key, extra_key=umo)
 
@@ -100,7 +182,14 @@ def install_humanizer_gate(plugin, blocked):
     def gated_abort(umo, *args, **kwargs):
         return prohibited(umo) or abort(umo, *args, **kwargs)
 
+    def restore():
+        if plugin._proactive_chat is gated_start:
+            plugin._proactive_chat = start
+        if plugin._proactive_send_aborted is gated_abort:
+            plugin._proactive_send_aborted = abort
+
     gated_start._mon3tr_proactive_gate = True
+    gated_start._mon3tr_proactive_gate_restore = restore
     plugin._proactive_chat = gated_start
     plugin._proactive_send_aborted = gated_abort
-    return True
+    return restore

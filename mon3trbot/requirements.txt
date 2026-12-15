@@ -1,0 +1,4 @@
+astrbot==4.30.3
+truststore>=0.10,<1
+-r plugins/akasha_rc_patches/requirements.txt
+-r plugins/astrbot_plugin_wx_sticker_cache/requirements.txt

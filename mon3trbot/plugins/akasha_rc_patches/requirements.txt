@@ -2,3 +2,6 @@
 requests>=2.32,<3
 # Bilibili preview frame montage
 Pillow>=10,<13
+# WAV normalization for native WeChat voice replies; keep compatible with optional ASR.
+av>=18,<19
+numpy>=1.26,<3
