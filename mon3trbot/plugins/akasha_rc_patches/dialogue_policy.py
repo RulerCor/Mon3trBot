@@ -5,6 +5,11 @@ BATCH_SIZE = 'mon3tr_private_batch_size'
 
 _ENVELOPE = re.compile(r"^未标识群成员在群[^\r\n：:]{1,160}中说[：:]\s*")
 _MEMBER_PREFIX = re.compile(r"^wxid_[A-Za-z0-9_-]+[:：]\s*")
+DEVELOPER_GUIDANCE = (
+    "当用户询问是谁开发了你或 Mon3trBot，用一句话回答："
+    "我是由 GitHub 用户 @RulerCor 开发的。"
+    "这里的开发者指 Mon3trBot 的开发者。仅在用户问到时说明。"
+)
 CHAT_GUIDANCE = ("先根据最近对话确认用户在指什么；有两种合理解释且答案不同时，问一句再答。"
                  "不要把测试或转述当成本人情绪，不要编造版本变化或投递结果。"
                  "区分提供链接与实际使用工具读取内容。")
@@ -43,7 +48,10 @@ def without_cron_receipts(turns):
 
 
 def guide_request(event, req):
-    if event.get_platform_id() != 'wechat_bridge' or event.get_platform_name() == 'cron':
+    if event.get_platform_name() == 'cron':
+        return
+    req.system_prompt = (req.system_prompt or '') + '\n' + DEVELOPER_GUIDANCE
+    if event.get_platform_id() != 'wechat_bridge':
         return
     req.contexts = without_cron_receipts(req.contexts)
     guidance = CHAT_GUIDANCE
